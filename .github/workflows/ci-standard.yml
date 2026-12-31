@@ -56,6 +56,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Set up Python
+        id: py312
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -134,13 +135,15 @@ jobs:
             --ignore-vuln CVE-2026-137940
 
       - name: Bandit Security Scan
+        # bandit was installed into the 3.12 environment above; the audit
+        # step switched `python` to 3.13, so invoke the 3.12 interpreter.
         run: |
-          python -m bandit -r src/ -ll -ii --format txt
+          "${{ steps.py312.outputs.python-path }}" -m bandit -r src/ -ll -ii --format txt
 
       - name: Generate SBOM
         run: |
           rm -rf .sbom-venv
-          python -m venv .sbom-venv
+          "${{ steps.py312.outputs.python-path }}" -m venv .sbom-venv
           SBOM_PYTHON="$PWD/.sbom-venv/bin/python"
           "$SBOM_PYTHON" -m pip install --upgrade pip setuptools wheel
           "$SBOM_PYTHON" -m pip install -e .[dev]
