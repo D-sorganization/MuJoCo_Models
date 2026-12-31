@@ -52,6 +52,7 @@ Preconditions: the model has a keyframe, the root is the first free joint
 from __future__ import annotations
 
 import logging
+import math
 import xml.etree.ElementTree as ET
 
 import mujoco
@@ -67,6 +68,9 @@ _MAX_DEPTH_M = 0.02  # bracket upper bound; far beyond any soft-contact equilibr
 _DEPTH_TOLERANCE_M = 1e-9
 _MAX_ITERATIONS = 80
 _RIGID_ARMATURE = 1e9  # kg m^2; freezes hinges for the equilibrium solve only
+# Parity standard tolerance for a segment axis angle (axis_angle_abs_rad);
+# a sole whose normal tilts more than this is not flat on the floor (#529).
+_MAX_SOLE_TILT_RAD = 0.01
 
 
 def _foot_geom_ids(model: mujoco.MjModel) -> list[int]:
@@ -80,16 +84,52 @@ def _foot_geom_ids(model: mujoco.MjModel) -> list[int]:
     return present
 
 
-def _sole_depth(
+def _sole_depths(
     model: mujoco.MjModel, data: mujoco.MjData, geom_ids: list[int]
-) -> float:
-    """Return the deepest sole penetration below z=0 (positive = into the floor)."""
+) -> list[float]:
+    """Return each foot sole's deepest penetration below z=0, per geom."""
     depths = []
     for gid in geom_ids:
         rot = data.geom_xmat[gid].reshape(3, 3)
         low = data.geom_xpos[gid][2] - np.abs(rot[2]) @ model.geom_size[gid]
         depths.append(-float(low))
-    return max(depths)
+    return depths
+
+
+def _sole_depth(
+    model: mujoco.MjModel, data: mujoco.MjData, geom_ids: list[int]
+) -> float:
+    """Return the deepest sole penetration below z=0 (positive = into the floor)."""
+    return max(_sole_depths(model, data, geom_ids))
+
+
+def _require_flat_soles(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    geom_ids: list[int],
+    expected_depth: float | None = None,
+) -> None:
+    """Enforce the flat-sole contract at the current pose.
+
+    Translating the whole model moves even a tilted sole's deepest point by
+    exactly the requested amount, so a depth-only check cannot detect tilt
+    (#529).  Each sole normal must therefore be vertical within the parity
+    tilt tolerance (yaw about the vertical is flat and passes), and when
+    *expected_depth* is given every sole must sit at that depth, not merely
+    the deepest one.
+    """
+    for gid in geom_ids:
+        rot = data.geom_xmat[gid].reshape(3, 3)
+        tilt = math.acos(min(1.0, max(-1.0, float(rot[2, 2]))))
+        if tilt > _MAX_SOLE_TILT_RAD:
+            raise ValueError(
+                "foot contact boxes are not flat at the keyframe: "
+                f"sole tilt {tilt:.4f} rad exceeds {_MAX_SOLE_TILT_RAD} rad"
+            )
+    if expected_depth is not None:
+        for depth in _sole_depths(model, data, geom_ids):
+            if abs(depth - expected_depth) > 1e-7:
+                raise ValueError("foot contact boxes are not flat at the keyframe")
 
 
 def _root_acceleration(
@@ -103,12 +143,12 @@ def _root_acceleration(
     """
     mujoco.mj_resetDataKeyframe(model, data, 0)
     mujoco.mj_forward(model, data)
+    _require_flat_soles(model, data, geom_ids)
     current = _sole_depth(model, data, geom_ids)
     free = model.jnt_type == mujoco.mjtJoint.mjJNT_FREE
     data.qpos[model.jnt_qposadr[free] + 2] -= depth - current
     mujoco.mj_forward(model, data)
-    if abs(_sole_depth(model, data, geom_ids) - depth) > 1e-7:
-        raise ValueError("foot contact boxes are not flat at the keyframe")
+    _require_flat_soles(model, data, geom_ids, expected_depth=depth)
     return float(data.qacc[ROOT_VERTICAL_DOF])
 
 
@@ -197,8 +237,8 @@ def lower_foot_contact_geoms(root: ET.Element, depth: float) -> None:
     Precondition: ``depth >= 0``.  The soles must be flat on the floor before
     the call (they are built with the sole exactly at z=0).
     """
-    if depth < 0.0:
-        raise ValueError(f"depth must be non-negative, got {depth}")
+    if isinstance(depth, bool) or not math.isfinite(depth) or depth < 0.0:
+        raise ValueError(f"depth must be a finite non-negative number, got {depth!r}")
     for geom in root.iter("geom"):
         if geom.get("name") not in _FOOT_GEOM_NAMES:
             continue
@@ -217,8 +257,12 @@ def place_foot_soles(root: ET.Element, ankle_height: float) -> None:
     Raises:
         ValueError: ``ankle_height`` is not positive.
     """
-    if not ankle_height > 0:
-        raise ValueError(f"ankle_height must be positive, got {ankle_height}")
+    if (
+        isinstance(ankle_height, bool)
+        or not math.isfinite(ankle_height)
+        or not ankle_height > 0
+    ):
+        raise ValueError(f"ankle_height must be positive, got {ankle_height!r}")
     for geom in root.iter("geom"):
         if geom.get("name") in _FOOT_GEOM_NAMES:
             geom.set("pos", foot_contact_pos(ankle_height))
@@ -234,8 +278,11 @@ def static_hold_ctrl(xml: str) -> list[float]:
     minus the passive and constraint forces, and is converted to a servo set
     point offset ``tau / kp``.  Gains and force limits are left untouched.
 
-    Postcondition: one value per actuator, equal to the keyframe ``ctrl`` plus
-    the feed-forward offset.
+    Postcondition: one value per actuator, equal to the keyframe pose plus
+    the feed-forward offset.  The pose (not the keyframe ``ctrl``) is the
+    base, and the servos are set to the bare pose for the solve, so
+    recomputing the hold on an already compensated export returns the same
+    values instead of adding a second correction (#529).
 
     Raises:
         ValueError: the model has no keyframe.
@@ -246,9 +293,22 @@ def static_hold_ctrl(xml: str) -> list[float]:
     hold_hinges_rigid(model)
     data = mujoco.MjData(model)
     mujoco.mj_resetDataKeyframe(model, data, 0)
+    # Solve at the bare pose: servo set points equal to the joint positions
+    # exert no torque, whatever ctrl the keyframe already carries.
+    single_dof = (model.jnt_type == mujoco.mjtJoint.mjJNT_HINGE) | (
+        model.jnt_type == mujoco.mjtJoint.mjJNT_SLIDE
+    )
+    pose_ctrl: list[float] = []
+    for actuator in range(model.nu):
+        joint = model.actuator_trnid[actuator, 0]
+        if single_dof[joint]:
+            pose_ctrl.append(float(data.qpos[model.jnt_qposadr[joint]]))
+        else:
+            pose_ctrl.append(float(model.key_ctrl[0][actuator]))
+    data.ctrl[:] = pose_ctrl
     mujoco.mj_forward(model, data)
     torque = data.qfrc_bias - data.qfrc_constraint - data.qfrc_passive
-    ctrl = [float(v) for v in model.key_ctrl[0]]
+    ctrl = list(pose_ctrl)
     for actuator in range(model.nu):
         joint = model.actuator_trnid[actuator, 0]
         kp = float(model.actuator_gainprm[actuator, 0])
