@@ -75,15 +75,23 @@ def _compute_weld_wrench(
     if eq_id < 0 or int(data.eq_active[eq_id]) == 0:
         return None
 
+    body1 = int(model.eq_obj1id[eq_id])
+    body2 = int(model.eq_obj2id[eq_id])
+    if (
+        model.eq_type[eq_id] != mujoco.mjtEq.mjEQ_WELD
+        or model.eq_objtype[eq_id] != mujoco.mjtObj.mjOBJ_BODY
+        or bar_body_id not in (body1, body2)
+    ):
+        raise ValidationError(
+            f"grip weld {eq_id} must be a body weld involving {BAR_BODY_NAME}"
+        )
+
     rows = np.flatnonzero(
         (data.efc_type == int(mujoco.mjtConstraint.mjCNSTR_EQUALITY))
         & (data.efc_id == eq_id)
     )
     if rows.size == 0:
         return None
-
-    body1 = int(model.eq_obj1id[eq_id])
-    body2 = int(model.eq_obj2id[eq_id])
 
     j_dense = dense_efc_jacobian(model, data)
     qfrc = j_dense[rows].T @ data.efc_force[rows]
@@ -129,7 +137,8 @@ def grip_wrenches(
     Raises
     -------
     ValidationError
-        If the model has no grip weld equality constraints.
+        If grip welds are missing or an active grip is not a body weld
+        involving the barbell shaft.
     """
     bar_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, BAR_BODY_NAME)
     eq_ids = {
@@ -141,6 +150,8 @@ def grip_wrenches(
 
     if all(eid < 0 for eid in eq_ids.values()):
         raise ValidationError("model has no grip welds")
+    if bar_id < 0:
+        raise ValidationError(f"model has no {BAR_BODY_NAME} body")
 
     result: dict[str, Wrench | None] = {}
     for side, eq_id in eq_ids.items():
@@ -207,6 +218,8 @@ def export_grip_wrench_series(
     nan3 = (np.nan, np.nan, np.nan)
     for _ in range(steps):
         mujoco.mj_step(model, data)
+        # Evaluate point kinematics and constraint forces at the integrated time.
+        mujoco.mj_forward(model, data)
         columns["time_s"].append(float(data.time))
         w = grip_wrenches(model, data)
         wl, wr = w.get("l"), w.get("r")

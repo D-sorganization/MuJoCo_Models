@@ -12,6 +12,8 @@ spec starts are not in servo equilibrium; their sag is MuJoCo_Models#460).
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
+
 import mujoco
 import numpy as np
 import pytest
@@ -31,8 +33,11 @@ from mujoco_models.exercises.snatch.snatch_model import build_snatch_model
 from mujoco_models.exercises.squat.squat_model import build_squat_model
 from mujoco_models.shared.body.foot_seating import (
     ROOT_VERTICAL_DOF,
+    apply_static_hold,
     equilibrium_foot_penetration,
     hold_hinges_rigid,
+    lower_foot_contact_geoms,
+    static_hold_ctrl,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_mujoco]
@@ -136,6 +141,62 @@ def test_derived_depth_is_a_converged_equilibrium() -> None:
     xml = GaitModelBuilder().build()
     depth = equilibrium_foot_penetration(xml)
     assert abs(_converged_root_acceleration(xml, depth)) < _RESIDUAL_ACC
+
+
+def _gait_with_foot_geom_euler(euler: str) -> str:
+    root = ET.fromstring(build_gait_model())
+    for geom in root.iter("geom"):
+        if geom.get("name") in ("foot_l_contact", "foot_r_contact"):
+            geom.set("euler", euler)
+    return ET.tostring(root, encoding="unicode")
+
+
+def test_equilibrium_rejects_tilted_soles() -> None:
+    """A tilted sole still shifts by the requested depth, but is not flat (#529)."""
+    xml = _gait_with_foot_geom_euler("0.3 0 0")
+    with pytest.raises(ValueError, match="flat"):
+        equilibrium_foot_penetration(xml)
+
+
+def test_equilibrium_accepts_yawed_flat_soles() -> None:
+    """Yaw about the vertical keeps soles flat and the depth unchanged (#529)."""
+    expected = equilibrium_foot_penetration(build_gait_model())
+    yawed = _gait_with_foot_geom_euler("0 0 0.5")
+    assert equilibrium_foot_penetration(yawed) == pytest.approx(expected, abs=1e-6)
+
+
+def test_equilibrium_rejects_unequal_sole_depths() -> None:
+    """One sole seated shallower than the other violates the depth contract."""
+    root = ET.fromstring(build_gait_model())
+    for geom in root.iter("geom"):
+        if geom.get("name") == "foot_r_contact":
+            x, y, z = (float(v) for v in geom.get("pos", "0 0 0").split())
+            geom.set("pos", f"{x:g} {y:g} {z + 0.005:.9f}")
+    xml = ET.tostring(root, encoding="unicode")
+    with pytest.raises(ValueError, match="flat"):
+        equilibrium_foot_penetration(xml)
+
+
+def test_static_hold_recomputation_is_idempotent() -> None:
+    """Recomputing the hold on an exported model must not add a second offset."""
+    bare = build_gait_model()
+    first = static_hold_ctrl(bare)
+    root = ET.fromstring(bare)
+    apply_static_hold(root, first)
+    exported = ET.tostring(root, encoding="unicode")
+    second = static_hold_ctrl(exported)
+    assert second == pytest.approx(first, abs=1e-6)
+
+
+@pytest.mark.parametrize("depth", [-0.001, float("nan"), float("inf"), True])
+def test_lower_foot_contact_geoms_rejects_invalid_depth(depth: float) -> None:
+    root = ET.fromstring(
+        "<mujoco><worldbody><body>"
+        '<geom name="foot_l_contact" pos="0 0 0"/>'
+        "</body></worldbody></mujoco>"
+    )
+    with pytest.raises(ValueError, match="depth"):
+        lower_foot_contact_geoms(root, depth)
 
 
 def test_equilibrium_rejects_model_without_keyframe() -> None:

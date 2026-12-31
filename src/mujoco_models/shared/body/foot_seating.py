@@ -52,12 +52,16 @@ Preconditions: the model has a keyframe, the root is the first free joint
 from __future__ import annotations
 
 import logging
+import math
 import xml.etree.ElementTree as ET
 
 import mujoco
-import numpy as np
 
 from mujoco_models.shared.body.body_helpers import foot_contact_pos
+from mujoco_models.shared.body.foot_soles import (
+    require_flat_soles,
+    sole_depth,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,18 +84,6 @@ def _foot_geom_ids(model: mujoco.MjModel) -> list[int]:
     return present
 
 
-def _sole_depth(
-    model: mujoco.MjModel, data: mujoco.MjData, geom_ids: list[int]
-) -> float:
-    """Return the deepest sole penetration below z=0 (positive = into the floor)."""
-    depths = []
-    for gid in geom_ids:
-        rot = data.geom_xmat[gid].reshape(3, 3)
-        low = data.geom_xpos[gid][2] - np.abs(rot[2]) @ model.geom_size[gid]
-        depths.append(-float(low))
-    return max(depths)
-
-
 def _root_acceleration(
     model: mujoco.MjModel, data: mujoco.MjData, geom_ids: list[int], depth: float
 ) -> float:
@@ -103,12 +95,12 @@ def _root_acceleration(
     """
     mujoco.mj_resetDataKeyframe(model, data, 0)
     mujoco.mj_forward(model, data)
-    current = _sole_depth(model, data, geom_ids)
+    require_flat_soles(model, data, geom_ids)
+    current = sole_depth(model, data, geom_ids)
     free = model.jnt_type == mujoco.mjtJoint.mjJNT_FREE
     data.qpos[model.jnt_qposadr[free] + 2] -= depth - current
     mujoco.mj_forward(model, data)
-    if abs(_sole_depth(model, data, geom_ids) - depth) > 1e-7:
-        raise ValueError("foot contact boxes are not flat at the keyframe")
+    require_flat_soles(model, data, geom_ids, expected_depth=depth)
     return float(data.qacc[ROOT_VERTICAL_DOF])
 
 
@@ -187,7 +179,7 @@ def foot_seating_offset(xml: str) -> float:
     data = mujoco.MjData(model)
     mujoco.mj_resetDataKeyframe(model, data, 0)
     mujoco.mj_kinematics(model, data)
-    current = _sole_depth(model, data, _foot_geom_ids(model))
+    current = sole_depth(model, data, _foot_geom_ids(model))
     return equilibrium_foot_penetration(xml) - current
 
 
@@ -197,8 +189,8 @@ def lower_foot_contact_geoms(root: ET.Element, depth: float) -> None:
     Precondition: ``depth >= 0``.  The soles must be flat on the floor before
     the call (they are built with the sole exactly at z=0).
     """
-    if depth < 0.0:
-        raise ValueError(f"depth must be non-negative, got {depth}")
+    if isinstance(depth, bool) or not math.isfinite(depth) or depth < 0.0:
+        raise ValueError(f"depth must be a finite non-negative number, got {depth!r}")
     for geom in root.iter("geom"):
         if geom.get("name") not in _FOOT_GEOM_NAMES:
             continue
@@ -217,8 +209,12 @@ def place_foot_soles(root: ET.Element, ankle_height: float) -> None:
     Raises:
         ValueError: ``ankle_height`` is not positive.
     """
-    if not ankle_height > 0:
-        raise ValueError(f"ankle_height must be positive, got {ankle_height}")
+    if (
+        isinstance(ankle_height, bool)
+        or not math.isfinite(ankle_height)
+        or not ankle_height > 0
+    ):
+        raise ValueError(f"ankle_height must be positive, got {ankle_height!r}")
     for geom in root.iter("geom"):
         if geom.get("name") in _FOOT_GEOM_NAMES:
             geom.set("pos", foot_contact_pos(ankle_height))
@@ -234,8 +230,11 @@ def static_hold_ctrl(xml: str) -> list[float]:
     minus the passive and constraint forces, and is converted to a servo set
     point offset ``tau / kp``.  Gains and force limits are left untouched.
 
-    Postcondition: one value per actuator, equal to the keyframe ``ctrl`` plus
-    the feed-forward offset.
+    Postcondition: one value per actuator, equal to the keyframe pose plus
+    the feed-forward offset.  The pose (not the keyframe ``ctrl``) is the
+    base, and the servos are set to the bare pose for the solve, so
+    recomputing the hold on an already compensated export returns the same
+    values instead of adding a second correction (#529).
 
     Raises:
         ValueError: the model has no keyframe.
@@ -246,9 +245,22 @@ def static_hold_ctrl(xml: str) -> list[float]:
     hold_hinges_rigid(model)
     data = mujoco.MjData(model)
     mujoco.mj_resetDataKeyframe(model, data, 0)
+    # Solve at the bare pose: servo set points equal to the joint positions
+    # exert no torque, whatever ctrl the keyframe already carries.
+    single_dof = (model.jnt_type == mujoco.mjtJoint.mjJNT_HINGE) | (
+        model.jnt_type == mujoco.mjtJoint.mjJNT_SLIDE
+    )
+    pose_ctrl: list[float] = []
+    for actuator in range(model.nu):
+        joint = model.actuator_trnid[actuator, 0]
+        if single_dof[joint]:
+            pose_ctrl.append(float(data.qpos[model.jnt_qposadr[joint]]))
+        else:
+            pose_ctrl.append(float(model.key_ctrl[0][actuator]))
+    data.ctrl[:] = pose_ctrl
     mujoco.mj_forward(model, data)
     torque = data.qfrc_bias - data.qfrc_constraint - data.qfrc_passive
-    ctrl = [float(v) for v in model.key_ctrl[0]]
+    ctrl = list(pose_ctrl)
     for actuator in range(model.nu):
         joint = model.actuator_trnid[actuator, 0]
         kp = float(model.actuator_gainprm[actuator, 0])
