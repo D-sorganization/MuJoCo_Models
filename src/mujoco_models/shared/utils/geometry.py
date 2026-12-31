@@ -132,7 +132,12 @@ def capsule_inertia(
 
     izz = r2 * (0.5 * m_cyl + 0.4 * m_sph)
     ixx_cyl = m_cyl * (3.0 * r2 + length * length) / 12.0
-    ixx_sph = m_sph * (0.4 * r2 + (length * 0.5) ** 2)  # simplified parallel axis
+    # Each hemisphere's centre of mass sits 3r/8 beyond its base plane
+    # (z = +/-length/2 from the capsule centre), so transferring its
+    # transverse moment to the capsule centre adds m_h*(L^2/4 + 3rL/8)
+    # per hemisphere; combined over both endcaps (mass m_sph) the extra
+    # term beyond the base-plane offset is m_sph * 3*r*length/8.
+    ixx_sph = m_sph * (0.4 * r2 + (length * 0.5) ** 2 + 3.0 * radius * length / 8.0)
 
     ixx = iyy = ixx_cyl + ixx_sph
     ensure_positive_definite_inertia(ixx, iyy, izz, "capsule")
