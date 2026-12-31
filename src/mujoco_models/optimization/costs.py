@@ -11,6 +11,7 @@ import math
 import numpy as np
 
 from mujoco_models.exceptions import ValidationError
+from mujoco_models.optimization.polygon_geometry import squared_distance_to_polygon
 
 
 def _validate_balance_inputs(
@@ -81,71 +82,9 @@ def compute_balance_cost(
     """
     _validate_balance_inputs(com_position, base_of_support)
 
-    # OPTIMIZATION: Inline the point-in-polygon and distance checks directly
-    # here to avoid multiple redundant conversions via `base_of_support.tolist()`
-    # and to eliminate Python function call frame overhead for helper functions.
-    poly_list = base_of_support.tolist()
-
-    inside = False
-    xj, yj = poly_list[-1]
-    # OPTIMIZATION: Convert the polygon array to a python list of lists
-    # before iterating. Share the allocation for both point-in-polygon
-    # and squared-distance checks.
-    # OPTIMIZATION: Combine point-in-polygon and point-to-polygon distance
-    # calculations to share a single `.tolist()` conversion and avoid
-    # function call overhead, while preserving early return for inside points.
-    px, py = float(com_position[0]), float(com_position[1])
-    yj_gt_py = yj > py
-    # Ray-casting test for point-in-polygon
-    for xi, yi in poly_list:
-        yi_gt_py = yi > py
-        if yi_gt_py != yj_gt_py:
-            x_intersect = (xj - xi) * (py - yi) / (yj - yi) + xi
-            if px < x_intersect:
-                inside = not inside
-        xj, yj = xi, yi
-        yj_gt_py = yi_gt_py
-
-    # Return early if inside to avoid expensive distance calculation
-    if inside:
-        return 0.0
-
-    min_dist_sq = float("inf")
-    xj, yj = poly_list[-1]
-    apx = px - xj
-    apy = py - yj
-    ap_sq = apx * apx + apy * apy
-
-    # Minimum squared distance to polygon boundary
-    for xi, yi in poly_list:
-        bpx = px - xi
-        bpy = py - yi
-        abx = xi - xj
-        aby = yi - yj
-
-        bp_sq = bpx * bpx + bpy * bpy
-        ab_sq = abx * abx + aby * aby
-        if ab_sq < 1e-12:
-            dist_sq = ap_sq
-        else:
-            # ⚡ Bolt Optimization:
-            # Simplified algebraic calculation of point-to-segment distance.
-            # Avoids computing t, dx, and dy in the tight loop.
-            dot = apx * abx + apy * aby
-            if dot <= 0.0:
-                dist_sq = ap_sq
-            elif dot >= ab_sq:
-                dist_sq = bp_sq
-            else:
-                dist_sq = ap_sq - (dot * dot) / ab_sq
-
-        if dist_sq < min_dist_sq:
-            min_dist_sq = dist_sq
-        xj, yj = xi, yi
-        apx, apy = bpx, bpy
-        ap_sq = bp_sq
-
-    return min_dist_sq
+    return squared_distance_to_polygon(
+        com_position[:2], base_of_support, zero_inside=True
+    )
 
 
 def _validate_bar_path_inputs(
@@ -161,7 +100,7 @@ def _validate_bar_path_inputs(
             shape (n_timesteps, 3).
 
     Raises:
-        ValidationError: If inputs have mismatched shapes or non-finite
+        ValidationError: If paths are empty, have mismatched shapes or non-finite
             values.
     """
     # OPTIMIZATION: Inlined np.isfinite checks directly inside the validation guard
@@ -184,6 +123,8 @@ def _validate_bar_path_inputs(
     if bar_position.ndim != 2 or bar_position.shape[1] != 3:
         msg = f"bar_position must have shape (n, 3), got {bar_position.shape}"
         raise ValidationError(msg)
+    if bar_position.shape[0] == 0:
+        raise ValidationError("bar_position must contain at least one timestep")
 
 
 def compute_bar_path_cost(
@@ -206,16 +147,13 @@ def compute_bar_path_cost(
         Mean squared deviation in the horizontal plane (x-y).
 
     Raises:
-        ValidationError: If inputs have mismatched shapes or non-finite
+        ValidationError: If paths are empty, have mismatched shapes or non-finite
             values.
     """
     _validate_bar_path_inputs(bar_position, target_path)
 
-    # OPTIMIZATION: Replaced np.sum(..., axis=1) on a 2D intermediate array
-    # with element-wise 1D operations. This avoids a temporary Nx2 allocation
-    # and the reduction overhead of axis=1, yielding a ~25-30% speedup.
-    # ⚡ Bolt Optimization: Use dot product for sum of squares to avoid
-    # temporary array allocations and leverage BLAS, yielding ~2x speedup.
-    dx = bar_position[:, 0] - target_path[:, 0]
-    dy = bar_position[:, 1] - target_path[:, 1]
+    # Promote before subtraction so integer paths cannot wrap, even for
+    # unsigned coordinates. Keep the horizontal dot products allocation-light.
+    dx = np.subtract(bar_position[:, 0], target_path[:, 0], dtype=np.float64)
+    dy = np.subtract(bar_position[:, 1], target_path[:, 1], dtype=np.float64)
     return float((dx @ dx + dy @ dy) / len(dx))

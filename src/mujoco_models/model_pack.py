@@ -14,6 +14,7 @@ the repo root (for source checkouts) and inside the installed package
 
 from __future__ import annotations
 
+from copy import deepcopy
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
@@ -46,13 +47,8 @@ def _load_manifest_text() -> str:
 
 
 @cache
-def manifest() -> dict[str, Any]:
-    """Load and return the ``model_pack.yaml`` contents as a dict.
-
-    The result is cached because the manifest is immutable for the lifetime
-    of the process. Returns a fresh shallow-copyable dict on each access by
-    way of ``yaml.safe_load``.
-    """
+def _cached_manifest() -> dict[str, Any]:
+    """Parse the immutable package resource once and keep it private."""
     parsed = yaml.safe_load(_load_manifest_text())
     if not isinstance(parsed, dict):
         raise ValueError(
@@ -60,6 +56,11 @@ def manifest() -> dict[str, Any]:
             f"got {type(parsed).__name__}",
         )
     return cast("dict[str, Any]", parsed)
+
+
+def manifest() -> dict[str, Any]:
+    """Return a fresh manifest, including independent nested lists and mappings."""
+    return deepcopy(_cached_manifest())
 
 
 def resolve() -> Path:
@@ -75,5 +76,5 @@ def resolve() -> Path:
 
 def list_exercises() -> list[str]:
     """Return the list of exercise IDs declared by the manifest."""
-    exercises = manifest().get("exercises", [])
+    exercises = _cached_manifest().get("exercises", [])
     return [str(entry["id"]) for entry in exercises]
