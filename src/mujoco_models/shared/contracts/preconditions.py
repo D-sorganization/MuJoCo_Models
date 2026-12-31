@@ -51,6 +51,7 @@ def require_non_negative(value: float, name: str) -> None:
 
 def require_unit_vector(vec: ArrayLike, name: str, tol: float = 1e-6) -> None:
     """Require *vec* to have unit norm within *tol*."""
+    require_non_negative(tol, "tol")
     # ⚡ Bolt Optimization: Fast path for lists and tuples without coercing to ndarray
     if isinstance(vec, str):
         raise ValidationError(f"{name} must be a 3-vector of numbers")
@@ -73,7 +74,7 @@ def require_unit_vector(vec: ArrayLike, name: str, tol: float = 1e-6) -> None:
     # OPTIMIZATION: Unrolled scalar math instead of np.linalg.norm
     # to avoid allocation and dispatch overhead.
     norm = math.sqrt(vx * vx + vy * vy + vz * vz)
-    if abs(norm - 1.0) > tol:
+    if not math.isfinite(norm) or abs(norm - 1.0) > tol:
         raise ValidationError(f"{name} must be unit-length (norm={norm:.6f})")
 
 

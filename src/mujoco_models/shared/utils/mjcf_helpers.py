@@ -15,6 +15,11 @@ from __future__ import annotations
 import logging
 import xml.etree.ElementTree as ET
 
+from mujoco_models.exceptions import ValidationError
+from mujoco_models.shared.contracts.preconditions import (
+    require_finite,
+    require_unit_vector,
+)
 from mujoco_models.shared.utils.xml_serializer import indent_xml, serialize_model
 
 logger = logging.getLogger(__name__)
@@ -147,16 +152,22 @@ def add_hinge_joint(
     ET.Element
         The created ``<joint>`` element.
     """
-    # ⚡ Bolt Optimization: Pass attributes as kwargs to ET.SubElement
-    # to avoid Python call frame overhead from multiple .set() calls.
-    # We also inline the string formatting here.
+    require_unit_vector(axis, "axis")
+    require_finite((range_min, range_max), "range")
+    if range_min >= range_max:
+        raise ValidationError("range_min must be less than range_max")
+
+    # Keep standard MJCF formatting unless rounding would lock the joint.
+    lower, upper = f"{range_min:.4f}", f"{range_max:.4f}"
+    if float(lower) == float(upper):
+        lower, upper = str(range_min), str(range_max)
     return ET.SubElement(
         body,
         "joint",
         name=name,
         type="hinge",
         axis=vec3_str(*axis),
-        range="%.4f %.4f" % (range_min, range_max),  # noqa: UP031
+        range=f"{lower} {upper}",
     )
 
 
