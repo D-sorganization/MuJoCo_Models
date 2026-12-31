@@ -11,18 +11,49 @@ from mujoco_models.grf import compute_grf, standing_grf
 pytestmark = [pytest.mark.integration, pytest.mark.requires_mujoco]
 
 
-def _foot(height: float = 0.595, gap: float = 0) -> mujoco.MjModel:
+def _foot(
+    height: float = 0.595, gap: float = 0, margin: float | None = None
+) -> mujoco.MjModel:
+    if margin is None:
+        margin = gap
     return mujoco.MjModel.from_xml_string(
         f"""<mujoco>
         <worldbody>
           <geom name="ground" type="plane" pos="0 0 .5" size="2 2 .01"/>
           <body name="foot_l" pos=".2 -.1 {height}">
             <freejoint/>
-            <geom type="sphere" size=".1" mass="1" margin="{gap}" gap="{gap}"/>
+            <geom type="sphere" size=".1" mass="1" margin="{margin}" gap="{gap}"/>
           </body>
         </worldbody>
         <keyframe><key name="start"/></keyframe>
         </mujoco>"""
+    )
+
+
+def _gap_only_fixture() -> tuple[mujoco.MjModel, mujoco.MjData]:
+    """Return a (model, data) pair holding exactly one inactive contact.
+
+    Which geom ``margin``/``gap`` combination MuJoCo reports as a detected
+    but solver-inactive contact depends on the MuJoCo version: 3.8 needs
+    ``margin=gap=0.01`` (``margin=0`` detects nothing), while 3.17 needs
+    ``margin=0, gap=0.01`` (``margin=gap=0.01`` is promoted to an active
+    constraint with ``efc_address == 0``). Probe both semantics and fail
+    loudly, rather than skipping, when neither yields a gap-only contact,
+    so the ``efc_address < 0`` filter in ``compute_grf`` keeps a guard that
+    actually passes on the running version.
+    """
+    probed: list[str] = []
+    for margin, gap in ((0.01, 0.01), (0.0, 0.01)):
+        model = _foot(0.605, gap=gap, margin=margin)
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+        addresses = [int(data.contact[i].efc_address) for i in range(data.ncon)]
+        probed.append(f"margin={margin} gap={gap}: ncon={data.ncon} {addresses}")
+        if data.ncon == 1 and data.contact[0].efc_address < 0:
+            return model, data
+    raise AssertionError(
+        "no gap-only contact fixture on MuJoCo "
+        f"{mujoco.__version__}; probed: {'; '.join(probed)}"
     )
 
 
@@ -57,9 +88,7 @@ def test_zero_threshold_with_no_load_has_no_center_of_pressure() -> None:
 
 
 def test_gap_only_contact_is_not_active() -> None:
-    model = _foot(0.605, gap=0.01)
-    data = mujoco.MjData(model)
-    mujoco.mj_forward(model, data)
+    model, data = _gap_only_fixture()
     assert data.ncon == 1 and data.contact[0].efc_address < 0
     result = compute_grf(model, data)
     assert not result.total.in_contact

@@ -56,9 +56,12 @@ import math
 import xml.etree.ElementTree as ET
 
 import mujoco
-import numpy as np
 
 from mujoco_models.shared.body.body_helpers import foot_contact_pos
+from mujoco_models.shared.body.foot_soles import (
+    require_flat_soles,
+    sole_depth,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +71,6 @@ _MAX_DEPTH_M = 0.02  # bracket upper bound; far beyond any soft-contact equilibr
 _DEPTH_TOLERANCE_M = 1e-9
 _MAX_ITERATIONS = 80
 _RIGID_ARMATURE = 1e9  # kg m^2; freezes hinges for the equilibrium solve only
-# Parity standard tolerance for a segment axis angle (axis_angle_abs_rad);
-# a sole whose normal tilts more than this is not flat on the floor (#529).
-_MAX_SOLE_TILT_RAD = 0.01
 
 
 def _foot_geom_ids(model: mujoco.MjModel) -> list[int]:
@@ -84,54 +84,6 @@ def _foot_geom_ids(model: mujoco.MjModel) -> list[int]:
     return present
 
 
-def _sole_depths(
-    model: mujoco.MjModel, data: mujoco.MjData, geom_ids: list[int]
-) -> list[float]:
-    """Return each foot sole's deepest penetration below z=0, per geom."""
-    depths = []
-    for gid in geom_ids:
-        rot = data.geom_xmat[gid].reshape(3, 3)
-        low = data.geom_xpos[gid][2] - np.abs(rot[2]) @ model.geom_size[gid]
-        depths.append(-float(low))
-    return depths
-
-
-def _sole_depth(
-    model: mujoco.MjModel, data: mujoco.MjData, geom_ids: list[int]
-) -> float:
-    """Return the deepest sole penetration below z=0 (positive = into the floor)."""
-    return max(_sole_depths(model, data, geom_ids))
-
-
-def _require_flat_soles(
-    model: mujoco.MjModel,
-    data: mujoco.MjData,
-    geom_ids: list[int],
-    expected_depth: float | None = None,
-) -> None:
-    """Enforce the flat-sole contract at the current pose.
-
-    Translating the whole model moves even a tilted sole's deepest point by
-    exactly the requested amount, so a depth-only check cannot detect tilt
-    (#529).  Each sole normal must therefore be vertical within the parity
-    tilt tolerance (yaw about the vertical is flat and passes), and when
-    *expected_depth* is given every sole must sit at that depth, not merely
-    the deepest one.
-    """
-    for gid in geom_ids:
-        rot = data.geom_xmat[gid].reshape(3, 3)
-        tilt = math.acos(min(1.0, max(-1.0, float(rot[2, 2]))))
-        if tilt > _MAX_SOLE_TILT_RAD:
-            raise ValueError(
-                "foot contact boxes are not flat at the keyframe: "
-                f"sole tilt {tilt:.4f} rad exceeds {_MAX_SOLE_TILT_RAD} rad"
-            )
-    if expected_depth is not None:
-        for depth in _sole_depths(model, data, geom_ids):
-            if abs(depth - expected_depth) > 1e-7:
-                raise ValueError("foot contact boxes are not flat at the keyframe")
-
-
 def _root_acceleration(
     model: mujoco.MjModel, data: mujoco.MjData, geom_ids: list[int], depth: float
 ) -> float:
@@ -143,12 +95,12 @@ def _root_acceleration(
     """
     mujoco.mj_resetDataKeyframe(model, data, 0)
     mujoco.mj_forward(model, data)
-    _require_flat_soles(model, data, geom_ids)
-    current = _sole_depth(model, data, geom_ids)
+    require_flat_soles(model, data, geom_ids)
+    current = sole_depth(model, data, geom_ids)
     free = model.jnt_type == mujoco.mjtJoint.mjJNT_FREE
     data.qpos[model.jnt_qposadr[free] + 2] -= depth - current
     mujoco.mj_forward(model, data)
-    _require_flat_soles(model, data, geom_ids, expected_depth=depth)
+    require_flat_soles(model, data, geom_ids, expected_depth=depth)
     return float(data.qacc[ROOT_VERTICAL_DOF])
 
 
@@ -227,7 +179,7 @@ def foot_seating_offset(xml: str) -> float:
     data = mujoco.MjData(model)
     mujoco.mj_resetDataKeyframe(model, data, 0)
     mujoco.mj_kinematics(model, data)
-    current = _sole_depth(model, data, _foot_geom_ids(model))
+    current = sole_depth(model, data, _foot_geom_ids(model))
     return equilibrium_foot_penetration(xml) - current
 
 
