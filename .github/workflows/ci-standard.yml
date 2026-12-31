@@ -118,10 +118,16 @@ jobs:
           # - PYSEC-2026-196: pip issue, awaiting pip upgrade in audit environment (expires 2026-07-31)
           # - PYSEC-2026-2876: pip issue, awaiting pip upgrade in audit environment (expires 2026-07-31)
           # - CVE-2026-137940: pillow, no fixed release on PyPI (13.0.0 is latest);
-          #   transitive dev/audit-only dependency (expires 2027-03-31, #535)
+          #   runtime transitive dependency via matplotlib ([project].dependencies),
+          #   so every plain install gets it; not exploitable here (the advisory
+          #   needs ImageMath divide/modulo on untrusted mode-I images, and src/
+          #   and scripts/ have no PIL/ImageMath use) (expires 2027-03-31, #535)
           # docutils CVE-2026-144963/CVE-2026-144966 are fixed by the
           # docutils>=0.23.1 floor (Python >=3.13) in pyproject.toml
           # [project.optional-dependencies].dev; see audit-step note above.
+          # Residual: on Python <3.13 docutils stays at 0.22.4 (sphinx<9.2 caps
+          # docutils<0.23) and is not audited by this 3.13 step; recorded with
+          # expiry 2027-03-31 in .github/cve-exceptions.md, tracked by #536.
           "$PWD/.audit-venv/bin/pip-audit" --skip-editable \
             --ignore-vuln CVE-2026-4539 \
             --ignore-vuln CVE-2026-32274 \
