@@ -39,6 +39,14 @@ from mujoco_models.shared.utils.mjcf_helpers import (
 )
 
 
+def _box_inertia(
+    mass: float, half_extents: tuple[float, float, float]
+) -> tuple[float, float, float]:
+    """Convert MJCF box half-extents to full lengths in body-axis order."""
+    x, y, z = half_extents
+    return rectangular_prism_inertia(mass, 2 * x, 2 * y, 2 * z)
+
+
 def _build_pelvis(
     worldbody: ET.Element,
     spec: BodyModelSpec,
@@ -53,15 +61,15 @@ def _build_pelvis(
             f"unsupported root_joint: {root_joint!r}, expected 'free' or 'weld'"
         )
     p_mass, p_len, p_rad = _seg(spec, "pelvis")
-    p_inertia = rectangular_prism_inertia(p_mass, p_rad * 2, p_len, p_rad * 2)
+    size = (p_rad, p_rad, p_len / 2.0)
     pelvis_body = add_body(
         worldbody,
         name="pelvis",
         pos=(0, 0, spec.pelvis_height),
         mass=p_mass,
-        inertia_diag=p_inertia,
+        inertia_diag=_box_inertia(p_mass, size),
         geom_type="box",
-        geom_size=(p_rad, p_rad, p_len / 2.0),
+        geom_size=size,
         geom_rgba="0.8 0.6 0.4 1",
     )
     if root_joint == "free":
@@ -79,16 +87,16 @@ def _build_torso(
     Returns (torso_body, t_len, t_rad) so callers can derive child offsets.
     """
     t_mass, t_len, t_rad = _seg(spec, "torso")
-    t_inertia = rectangular_prism_inertia(t_mass, t_rad * 2, t_len, t_rad * 2)
     mid_z = t_len / 2.0
+    size = (t_rad * 0.8, t_rad, mid_z)
     torso_body = add_body(
         pelvis_body,
         name="torso",
         pos=(0, 0, p_len / 2.0),
         mass=t_mass,
-        inertia_diag=t_inertia,
+        inertia_diag=_box_inertia(t_mass, size),
         geom_type="box",
-        geom_size=(t_rad * 0.8, t_rad, t_len / 2.0),
+        geom_size=size,
         geom_rgba="0.8 0.6 0.4 1",
         inertial_pos=(0.0, 0.0, mid_z),
         geom_pos=(0.0, 0.0, mid_z),

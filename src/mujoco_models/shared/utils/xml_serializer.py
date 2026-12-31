@@ -14,12 +14,17 @@ def indent_xml(elem: ET.Element, level: int = 0) -> None:
     """Add whitespace indentation to an ElementTree in-place.
 
     Delegates to :func:`xml.etree.ElementTree.indent` (stdlib, Python 3.9+).
-    The *level* parameter is accepted for backward compatibility but ignored;
-    the stdlib implementation always starts from the root indentation level.
+    The starting *level* lets callers indent a subtree without replacing
+    its tail. Only a top-level tree receives a trailing newline.
     """
     ET.indent(elem, space="  ", level=level)
     if level == 0:
         elem.tail = "\n"
+
+
+def _escape_text(value: str) -> str:
+    """Escape XML character data, including the reserved CDATA terminator."""
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace("]]>", "]]&gt;")
 
 
 def _fast_serialize_node(  # noqa: C901
@@ -33,6 +38,10 @@ def _fast_serialize_node(  # noqa: C901
     while preserving necessary XML escaping for correctness.
     """
     tag = elem.tag
+    if tag is ET.Comment or tag is ET.ProcessingInstruction:
+        # ElementTree uses callable tags for these nodes and includes their tail.
+        buffer_append(ET.tostring(elem, encoding="unicode"))
+        return
 
     # ⚡ Bolt Optimization:
     # Combine formatting strings using f-strings into a single append call.
@@ -66,9 +75,7 @@ def _fast_serialize_node(  # noqa: C901
         buffer_append(">")
 
         if has_text and text is not None:
-            if "&" in text or "<" in text:
-                text = text.replace("&", "&amp;").replace("<", "&lt;")
-            buffer_append(text)
+            buffer_append(_escape_text(text))
 
         if has_children:
             buffer_append("\n")
@@ -86,9 +93,7 @@ def _fast_serialize_node(  # noqa: C901
 
     tail = elem.tail
     if tail is not None and not tail.isspace():
-        if "&" in tail or "<" in tail:
-            tail = tail.replace("&", "&amp;").replace("<", "&lt;")
-        buffer_append(tail)
+        buffer_append(_escape_text(tail))
 
 
 def serialize_model(root: ET.Element) -> str:

@@ -84,6 +84,24 @@ class TestCapsuleInertia:
         with pytest.raises(ValueError, match="length"):
             capsule_inertia(1.0, 0.1, 0.0)
 
+    def test_transverse_matches_mujoco_reference(self) -> None:
+        """Finite-length capsule transverse moment matches MuJoCo (#517).
+
+        MuJoCo 3.8.0 geom-inferred inertia for a uniform 5 kg capsule
+        (r=0.1, cylindrical length 0.5) is 0.1818421053 kg*m^2.
+        """
+        ixx, iyy, izz = capsule_inertia(mass=5.0, radius=0.1, length=0.5)
+        assert ixx == pytest.approx(0.1818421053, rel=1e-9)
+        assert iyy == pytest.approx(ixx)
+
+    def test_axial_unchanged_and_sphere_limit(self) -> None:
+        ixx, iyy, izz = capsule_inertia(mass=5.0, radius=0.1, length=0.5)
+        # Axial moment is independent of the endcap centre-of-mass offset.
+        _, _, izz_sphere = sphere_inertia(mass=5.0, radius=0.1)
+        assert izz > 0
+        assert izz != pytest.approx(izz_sphere, rel=1e-3)
+        assert ixx > izz
+
     def test_approaches_sphere_for_zero_length_limit(self) -> None:
         """As length shrinks, capsule inertia should approach sphere inertia."""
         ixx_c, _, izz_c = capsule_inertia(mass=1.0, radius=0.5, length=0.001)
