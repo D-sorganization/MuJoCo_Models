@@ -16,6 +16,11 @@ from dataclasses import dataclass
 import mujoco
 import numpy as np
 
+from mujoco_models.shared.contracts.preconditions import (
+    require_in_range,
+    require_non_negative,
+)
+
 logger = logging.getLogger(__name__)
 
 #: Minimum vertical force [N] required to report a center of pressure.
@@ -78,7 +83,7 @@ def _cop(
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
     """Calculate center of pressure and free moment on the plane z = ground_height_m."""
     fz = float(force[2])
-    if fz < min_fz_n or not math.isfinite(fz):
+    if fz <= 0 or fz < min_fz_n or not math.isfinite(fz):
         return None, None
 
     zg = ground_height_m
@@ -104,11 +109,12 @@ def compute_grf(
         model: MuJoCo model.
         data: MuJoCo data containing active contacts.
         ground_geom: Name of the ground contact geometry (default: 'ground').
-        min_fz_n: Minimum vertical force (N) threshold to report CoP.
+        min_fz_n: Non-negative force threshold (N). CoP requires positive load.
 
     Returns:
         StandingGRF breakdown with per-foot and total reaction forces and CoP.
     """
+    require_non_negative(min_fz_n, "min_fz_n")
     ground_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, ground_geom)
     if ground_id == -1:
         raise ValueError(f"Ground geom {ground_geom!r} not found in model")
@@ -131,7 +137,8 @@ def compute_grf(
     for i in range(data.ncon):
         con = data.contact[i]
         g1, g2 = con.geom1, con.geom2
-        if ground_id not in (g1, g2):
+        # Gap-only contacts are detected but have no active solver constraint.
+        if ground_id not in (g1, g2) or con.efc_address < 0:
             continue
 
         mujoco.mj_contactForce(model, data, i, wrench)
@@ -205,7 +212,7 @@ def standing_grf(
         model: MuJoCo model.
         data: Optional pre-stepped MjData. If None, settles keyframe.
         keyframe: Keyframe index to settle when data is None (default 0).
-        settle_s: Settle time in seconds before measurement (default 0.3).
+        settle_s: Non-negative settle time in seconds. Zero measures the keyframe.
         ground_geom: Ground contact geom name (default: 'ground').
         min_fz_n: Minimum vertical force (N) threshold to report CoP.
 
@@ -213,14 +220,16 @@ def standing_grf(
         StandingGRF breakdown.
     """
     if data is None:
+        require_non_negative(settle_s, "settle_s")
         if model.nkey < 1:
             raise ValueError("model has no keyframe to stand in")
+        require_in_range(keyframe, 0, model.nkey - 1, "keyframe")
         data = mujoco.MjData(model)
         mujoco.mj_resetDataKeyframe(model, data, keyframe)
-        if len(model.key_ctrl) > keyframe:
-            data.ctrl[:] = model.key_ctrl[keyframe]
         n_steps = round(settle_s / model.opt.timestep)
         for _ in range(n_steps):
             mujoco.mj_step(model, data)
+        # Evaluate the final pose even when no integration steps were requested.
+        mujoco.mj_forward(model, data)
 
     return compute_grf(model, data, ground_geom=ground_geom, min_fz_n=min_fz_n)
