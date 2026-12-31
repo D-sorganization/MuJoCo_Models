@@ -16,6 +16,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -40,9 +41,11 @@ EXPECTED_EXERCISES = [
 
 
 @pytest.fixture(autouse=True)
-def _reset_manifest_cache() -> None:
-    """Drop the ``functools.cache`` so per-test mutation cannot leak."""
-    model_pack_mod.manifest.cache_clear()
+def _reset_manifest_cache() -> Iterator[None]:
+    """Isolate synthetic package resources from other tests."""
+    model_pack_mod._cached_manifest.cache_clear()
+    yield
+    model_pack_mod._cached_manifest.cache_clear()
 
 
 @pytest.mark.unit
@@ -149,3 +152,51 @@ def test_cli_export_parses_with_mujoco(
     assert exit_code == 0
     model = mujoco.MjModel.from_xml_path(str(out))
     assert model.nbody > 1
+
+
+def test_manifest_mutation_cannot_affect_other_readers() -> None:
+    original = manifest()
+    edited = manifest()
+    edited["engine"] = "alternate"
+    edited["exercises"][0]["id"] = "renamed"
+    edited["capabilities"]["load_in_engine"]["level"] = "none"
+    assert list_exercises() == EXPECTED_EXERCISES
+    assert original["engine"] == "mujoco"
+    assert original["capabilities"]["load_in_engine"]["level"] == "full"
+    assert manifest() == yaml.safe_load(YAML_PATH.read_text(encoding="utf-8"))
+
+
+def test_package_data_takes_priority_and_parsing_is_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(model_pack_mod, "files", lambda name: tmp_path)
+    path = tmp_path / "model_pack.yaml"
+    path.write_text("exercises: [{id: synthetic}]", encoding="utf-8")
+    assert list_exercises() == ["synthetic"]
+    path.write_text("exercises: []", encoding="utf-8")
+    assert manifest() == {"exercises": [{"id": "synthetic"}]}
+
+
+def test_absent_resources_produce_specific_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(model_pack_mod, "files", lambda name: tmp_path)
+    monkeypatch.setattr(
+        model_pack_mod, "__file__", str(tmp_path / "src" / "pkg" / "model_pack.py")
+    )
+    with pytest.raises(FileNotFoundError, match="model_pack.yaml"):
+        manifest()
+    with pytest.raises(FileNotFoundError, match="models root"):
+        resolve()
+
+
+def test_invalid_manifest_is_not_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(model_pack_mod, "files", lambda name: tmp_path)
+    path = tmp_path / "model_pack.yaml"
+    path.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="mapping"):
+        manifest()
+    path.write_text("exercises: []", encoding="utf-8")
+    assert list_exercises() == []
