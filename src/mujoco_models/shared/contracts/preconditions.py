@@ -96,8 +96,11 @@ def require_finite(arr: ArrayLike, name: str) -> None:  # noqa: C901
             pass  # Fallback if list contains non-scalars
 
     try:
-        # Try to use array's fast methods first if it's already a numpy array
-        if not np.isfinite(arr).all():
+        # Coerce to ndarray first: np.isfinite's stubs reject broad ArrayLike
+        # inputs such as nested sequences (numpy >= 2.6). asanyarray (unlike
+        # asarray) preserves ndarray subclasses such as MaskedArray, whose
+        # masked values are excluded from the finiteness check.
+        if not np.isfinite(np.asanyarray(arr)).all():
             raise ValidationError(f"{name} contains non-finite values")
     except TypeError as exc:
         try:
