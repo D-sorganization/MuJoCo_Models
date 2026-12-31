@@ -97,6 +97,30 @@ class TestRequireFinite:
         with pytest.raises(ValueError, match="non-finite"):
             require_finite([float("inf"), 0, 0], "v")
 
+    def test_accepts_finite_ndarray(self) -> None:
+        require_finite(np.array([1.0, 2.0]), "v")
+
+    def test_rejects_non_finite_ndarray(self) -> None:
+        with pytest.raises(ValueError, match="non-finite"):
+            require_finite(np.array([1.0, float("nan")]), "v")
+
+    def test_rejects_non_finite_nested(self) -> None:
+        with pytest.raises(ValueError, match="non-finite"):
+            require_finite([[1.0], [float("inf")]], "v")
+
+    def test_rejects_non_numeric_as_value_error(self) -> None:
+        with pytest.raises(ValueError, match="non-finite"):
+            require_finite(np.array([object()], dtype=object), "v")
+
+    def test_accepts_masked_non_finite_ndarray_subclass(self) -> None:
+        # np.asarray would drop the mask and reject the masked NaN;
+        # pre-existing behavior accepts it via the masked-array subclass.
+        require_finite(np.ma.array([1.0, float("nan")], mask=[0, 1]), "v")
+
+    def test_rejects_unmasked_non_finite_ndarray_subclass(self) -> None:
+        with pytest.raises(ValueError, match="non-finite"):
+            require_finite(np.ma.array([1.0, float("nan")], mask=[0, 0]), "v")
+
 
 class TestRequireInRange:
     def test_accepts_in_range(self) -> None:
