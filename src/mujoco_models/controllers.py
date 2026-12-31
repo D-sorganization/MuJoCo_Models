@@ -14,6 +14,7 @@ Design by Contract:
 from __future__ import annotations
 
 import logging
+from copy import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -40,12 +41,12 @@ class RolloutResult:
     """Result of forward dynamics simulation rollout.
 
     Attributes:
-        time: Simulation time timestamps, shape ``(n_steps,)``.
+        time: Elapsed seconds after each integration step, shape ``(n_steps,)``.
         qpos: History of generalized coordinates, shape ``(n_steps, nq)``.
         qvel: History of generalized velocities, shape ``(n_steps, nv)``.
         tracking_errors: History of mean joint tracking error, shape ``(n_steps,)``.
         rms_tracking_error: Root-mean-square joint tracking error across rollout.
-        min_pelvis_height: Minimum vertical position of pelvis body (metres).
+        min_pelvis_height: Minimum pelvis height including the initial pose (metres).
         collapsed: Whether pelvis fell below collapse threshold.
     """
 
@@ -98,12 +99,14 @@ def _validate_trajectory(trajectory: ArrayLike | None, nq: int) -> np.ndarray | 
     if arr.ndim != 2 or arr.shape[1] != nq:
         msg = f"trajectory must have shape (n_frames, {nq}), got {arr.shape}"
         raise ValidationError(msg)
+    if len(arr) == 0:
+        raise ValidationError("trajectory must contain at least one frame")
     return arr
 
 
 def _interpolate_frame(traj_arr: np.ndarray, t: float, duration: float) -> np.ndarray:
     """Interpolate desired qpos from trajectory at timestamp t."""
-    frac = t / max(duration, 1e-6)
+    frac = min(t / duration, 1.0)
     frame_float = frac * (len(traj_arr) - 1)
     idx0 = int(np.floor(frame_float))
     idx1 = min(idx0 + 1, len(traj_arr) - 1)
@@ -127,7 +130,8 @@ def simulate_rollout(
         exercise: Target exercise model (name, builder, or compiled MjModel).
         trajectory: Optional trajectory of shape ``(n_frames, nq)``. If None,
             the initial configuration is maintained as a static hold.
-        duration: Total rollout simulation duration in seconds. Must be > 0.
+        duration: Positive duration in seconds, rounded to the nearest whole
+            step (at least one). The target stays at its last frame on overrun.
         dt: Optional integration timestep. Defaults to ``model.opt.timestep``.
         controller: Optional controller instance. Defaults to
             :class:`PDGravityController`.
@@ -147,6 +151,9 @@ def simulate_rollout(
     model = _resolve_model(exercise)
     timestep = float(dt) if dt is not None else float(model.opt.timestep)
     require_positive(timestep, "timestep")
+    if timestep != model.opt.timestep:
+        model = copy(model)
+        model.opt.timestep = timestep
 
     data = mujoco.MjData(model)
     if q_init is not None:
@@ -158,43 +165,45 @@ def simulate_rollout(
     else:
         data.qpos[:] = model.qpos0.copy()
 
-    mujoco.mj_fwdPosition(model, data)
+    # The first control command needs velocity-dependent and constraint forces.
+    mujoco.mj_forward(model, data)
     ctrl_obj = controller if controller is not None else PDGravityController()
     traj_arr = _validate_trajectory(trajectory, model.nq)
+    q_des = data.qpos.copy() if traj_arr is None else traj_arr[0]
+    start_time = data.time
 
     n_steps = max(1, int(np.round(duration / timestep)))
-    time_series = np.linspace(0.0, duration, n_steps)
+    time_series = np.empty(n_steps, dtype=np.float64)
     qpos_hist = np.zeros((n_steps, model.nq), dtype=np.float64)
     qvel_hist = np.zeros((n_steps, model.nv), dtype=np.float64)
     tracking_err_hist = np.zeros(n_steps, dtype=np.float64)
-    min_pelvis_z = float("inf")
 
     pelvis_id = 1
     for b in range(model.nbody):
         if model.body(b).name == "pelvis":
             pelvis_id = b
             break
+    min_pelvis_z = float(data.xpos[pelvis_id, 2])
 
     actuated_q_adrs = [
         model.jnt_qposadr[model.actuator_trnid[i, 0]] for i in range(model.nu)
     ]
 
     for step in range(n_steps):
-        t = time_series[step]
-        if traj_arr is not None:
-            q_des = _interpolate_frame(traj_arr, t, duration)
-        else:
-            q_des = data.qpos.copy() if step == 0 else qpos_hist[0]
-
         data.ctrl[:] = ctrl_obj.compute_ctrl(model, data, q_des)
         mujoco.mj_step(model, data)
+        # mj_step integrates qpos/qvel after computing the derived state.
+        # Refresh it for this sample and the next control command.
+        mujoco.mj_forward(model, data)
 
-        qpos_hist[step] = data.qpos.copy()
-        qvel_hist[step] = data.qvel.copy()
+        elapsed = data.time - start_time
+        time_series[step] = elapsed
+        qpos_hist[step] = data.qpos
+        qvel_hist[step] = data.qvel
+        if traj_arr is not None:
+            q_des = _interpolate_frame(traj_arr, elapsed, duration)
 
-        pelvis_z = float(data.xpos[pelvis_id, 2])
-        if pelvis_z < min_pelvis_z:
-            min_pelvis_z = pelvis_z
+        min_pelvis_z = min(min_pelvis_z, float(data.xpos[pelvis_id, 2]))
 
         if actuated_q_adrs:
             errs = np.abs(data.qpos[actuated_q_adrs] - q_des[actuated_q_adrs])
