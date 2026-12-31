@@ -6,6 +6,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 
+from mujoco_models.exercises.config import validate_gravity
 from mujoco_models.exercises.contact_policy import (
     _GROUND_FRICTION,
     _SERVO_FORCERANGE,
@@ -19,6 +20,7 @@ from mujoco_models.shared.contact_masks import (
     HUMAN_MASKS,
     apply_masks,
 )
+from mujoco_models.shared.utils.mjcf_helpers import vec3_str
 
 
 def set_ref_by_name_map(
@@ -50,12 +52,14 @@ def create_root_element(
     exercise_name: str, gravity: tuple[float, float, float]
 ) -> ET.Element:
     """Create the ``<mujoco>`` root with option, compiler, and defaults."""
+    # Builders can override the configured gravity.
+    validate_gravity(gravity)
     root = ET.Element("mujoco", model=exercise_name)
 
     ET.SubElement(
         root,
         "option",
-        gravity=f"{gravity[0]:.6f} {gravity[1]:.6f} {gravity[2]:.6f}",
+        gravity=vec3_str(*gravity),
         timestep="0.001",
         integrator="implicit",
         cone="elliptic",
