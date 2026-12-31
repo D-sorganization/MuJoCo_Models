@@ -144,14 +144,13 @@ def load_pinocchio_urdf(urdf_source: str | Path) -> mujoco.MjModel:
     Returns:
         The loaded MuJoCo MjModel.
     """
-    if isinstance(urdf_source, Path) or (
-        isinstance(urdf_source, str)
-        and "\n" not in urdf_source
-        and Path(urdf_source).is_file()
+    # A single-line document can exceed the filesystem's filename limit.
+    if isinstance(urdf_source, str) and urdf_source.lstrip("\ufeff \t\r\n").startswith(
+        "<"
     ):
-        raw_xml = Path(urdf_source).read_text(encoding="utf-8")
+        raw_xml = urdf_source
     else:
-        raw_xml = str(urdf_source)
+        raw_xml = Path(urdf_source).read_text(encoding="utf-8")
 
     sanitized_xml = sanitize_urdf_for_mujoco(raw_xml)
     return mujoco.MjModel.from_xml_string(sanitized_xml)
