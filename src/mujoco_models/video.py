@@ -15,7 +15,9 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from mujoco_models.exceptions import ValidationError
 from mujoco_models.exercises import EXERCISE_REGISTRY
+from mujoco_models.shared.contracts.preconditions import require_finite, require_shape
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +48,7 @@ def render_video(
 
     Args:
         exercise: Canonical exercise name or an MjModel instance.
-        trajectory: Sequence of qpos vectors representing the motion rollout.
+        trajectory: Finite qpos vectors with shape ``(n_frames, model.nq)``.
         output_path: Path where the rendered MP4 file will be saved.
         fps: Playback frame rate in frames per second (default: 30).
         width: Video frame width in pixels (default: 640).
@@ -57,11 +59,20 @@ def render_video(
         Path to the saved MP4 file.
 
     Raises:
-        ValueError: If trajectory is empty or exercise name is unknown.
+        ValueError: If the trajectory is empty, malformed or non-finite,
+            or the exercise name is unknown.
         ImportError: If imageio or imageio-ffmpeg is not installed.
     """
-    if len(trajectory) == 0:
-        raise ValueError("trajectory must contain at least one frame")
+    try:
+        poses = np.asarray(trajectory, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("trajectory must be a rectangular numeric array") from exc
+    if poses.ndim == 0 or len(poses) == 0:
+        raise ValidationError("trajectory must contain at least one frame")
+
+    model = _get_model(exercise)
+    require_shape(poses, (len(poses), model.nq), "trajectory")
+    require_finite(poses, "trajectory")
 
     try:
         import imageio.v3 as iio
@@ -71,12 +82,11 @@ def render_video(
             "Install with: pip install 'imageio[ffmpeg]'"
         ) from exc
 
-    model = _get_model(exercise)
     data = mujoco.MjData(model)
 
     logger.info(
         "Rendering %d frames at %dx%d (%d fps) to %s",
-        len(trajectory),
+        len(poses),
         width,
         height,
         fps,
@@ -87,8 +97,8 @@ def render_video(
     frames: list[np.ndarray] = []
 
     try:
-        for qpos in trajectory:
-            data.qpos[:] = np.asarray(qpos, dtype=float)
+        for qpos in poses:
+            data.qpos[:] = qpos
             mujoco.mj_forward(model, data)
             if camera is not None:
                 renderer.update_scene(data, camera=camera)
