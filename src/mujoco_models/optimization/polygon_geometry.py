@@ -10,6 +10,8 @@ calculations used by the trajectory optimizer's balance cost function.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from mujoco_models.exceptions import ValidationError
@@ -35,13 +37,12 @@ def point_in_polygon(point: np.ndarray, polygon: np.ndarray) -> bool:
         n_vert = len(polygon)
         raise ValidationError(f"polygon must have at least 3 vertices, got {n_vert}")
 
+    return _contains(float(point[0]), float(point[1]), polygon.tolist())
+
+
+def _contains(px: float, py: float, poly_list: list[list[float]]) -> bool:
+    """Ray casting with vertices shared by the boundary-distance calculation."""
     inside = False
-    px, py = float(point[0]), float(point[1])
-
-    # OPTIMIZATION: Convert 2D NumPy array to nested list to avoid
-    # expensive array indexing and C-API dispatch in tight Python loop.
-    poly_list = polygon.tolist()
-
     xj, yj = poly_list[-1]
     yj_gt_py = yj > py
 
@@ -57,15 +58,19 @@ def point_in_polygon(point: np.ndarray, polygon: np.ndarray) -> bool:
     return inside
 
 
-def squared_distance_to_polygon(point: np.ndarray, polygon: np.ndarray) -> float:
+def squared_distance_to_polygon(
+    point: np.ndarray, polygon: np.ndarray, *, zero_inside: bool = False
+) -> float:
     """Minimum squared distance from a point to a polygon boundary.
 
     Args:
         point: 2D point, shape (2,).
         polygon: Polygon vertices, shape (n, 2).
+        zero_inside: Treat the polygon interior as part of the target region.
 
     Returns:
-        Minimum squared distance to any polygon edge.
+        Squared distance to the nearest edge, or zero for inside points
+        when ``zero_inside`` is set.
     """
     min_dist_sq = float("inf")
     px, py = float(point[0]), float(point[1])
@@ -73,6 +78,8 @@ def squared_distance_to_polygon(point: np.ndarray, polygon: np.ndarray) -> float
     # OPTIMIZATION: Convert 2D NumPy array to nested list to avoid
     # expensive array indexing and C-API dispatch in tight Python loop.
     poly_list = polygon.tolist()
+    if zero_inside and _contains(px, py, poly_list):
+        return 0.0
 
     xj, yj = poly_list[-1]
     apx = px - xj
@@ -87,19 +94,16 @@ def squared_distance_to_polygon(point: np.ndarray, polygon: np.ndarray) -> float
 
         bp_sq = bpx * bpx + bpy * bpy
         ab_sq = abx * abx + aby * aby
-        if ab_sq < 1e-12:
+        dot = apx * abx + apy * aby
+        if dot <= 0.0:  # Includes coincident endpoints.
             dist_sq = ap_sq
+        elif dot >= ab_sq:
+            dist_sq = bp_sq
         else:
-            # ⚡ Bolt Optimization:
-            # Simplified algebraic calculation of point-to-segment distance.
-            # Avoids computing t, dx, and dy in the tight loop.
-            dot = apx * abx + apy * aby
-            if dot <= 0.0:
-                dist_sq = ap_sq
-            elif dot >= ab_sq:
-                dist_sq = bp_sq
-            else:
-                dist_sq = ap_sq - (dot * dot) / ab_sq
+            # Area divided by edge length gives perpendicular distance.
+            # Subtracting two squared lengths loses small offsets near an edge.
+            distance = (apx * aby - apy * abx) / math.sqrt(ab_sq)
+            dist_sq = distance * distance
 
         if dist_sq < min_dist_sq:
             min_dist_sq = dist_sq
