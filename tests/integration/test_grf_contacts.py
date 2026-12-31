@@ -41,6 +41,7 @@ def test_force_matches_final_pose(steps: int) -> None:
     assert result.ground_height_m == 0.5
     assert result.total.in_contact and result.per_foot["foot_l"].in_contact
     np.testing.assert_allclose(result.total_force_n, expected.total_force_n)
+    assert result.cop_m is not None
     np.testing.assert_allclose(result.cop_m, [0.2, -0.1, 0.5])
 
 
