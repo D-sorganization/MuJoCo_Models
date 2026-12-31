@@ -210,6 +210,58 @@ reachable from any live state and `abandoned` from `parked`.
 
 ## Shipped (Last 90 Days)
 
+### DL-#521 · Recognize Inline URDF Before Filesystem Access and Verify Synthetic Imports and Fingerprints in MuJoCo.
+
+- **State:** shipped
+- **Owner:** unassigned
+- **Issue:** #521
+- **Branch:** merged via #530
+- **PR:** #530
+- **Paths:** see #530
+- **Started:** 2026-12-31
+- **Last verified:** 2026-12-31 (`3273cb94`; collated from changes/521-urdf-input.md)
+- **Summary:** Recognize inline URDF before filesystem access and verify synthetic imports and fingerprints in MuJoCo.
+- **Next step:** Shipped in PR #530.
+
+### DL-#519 · Preserve MJCF Comments and Escape Reserved Sequences in XML Text and Tails.
+
+- **State:** shipped
+- **Owner:** unassigned
+- **Issue:** #519
+- **Branch:** merged via #530
+- **PR:** #530
+- **Paths:** see #530
+- **Started:** 2026-12-31
+- **Last verified:** 2026-12-31 (`3273cb94`; collated from changes/519-mjcf-serialization.md)
+- **Summary:** Preserve MJCF comments and escape reserved sequences in XML text and tails.
+- **Next step:** Shipped in PR #530.
+
+### DL-#518 · Derive Pelvis and Torso Principal Moments From the MJCF Box Half-Extents.
+
+- **State:** shipped
+- **Owner:** unassigned
+- **Issue:** #518
+- **Branch:** merged via #530
+- **PR:** #530
+- **Paths:** see #530
+- **Started:** 2026-12-31
+- **Last verified:** 2026-12-31 (`3273cb94`; collated from changes/518-axial-inertia.md)
+- **Summary:** Derive pelvis and torso principal moments from the MJCF box half-extents.
+- **Next step:** Shipped in PR #530.
+
+### DL-#517 · Correct Transverse Capsule Inertia for Hemisphere Centre-of-Mass Offset.
+
+- **State:** shipped
+- **Owner:** unassigned
+- **Issue:** #517
+- **Branch:** merged via #530
+- **PR:** #530
+- **Paths:** see #530
+- **Started:** 2026-12-31
+- **Last verified:** 2026-12-31 (`3273cb94`; collated from changes/517-capsule-inertia.md)
+- **Summary:** Correct transverse capsule inertia for hemisphere centre-of-mass offset.
+- **Next step:** Shipped in PR #530.
+
 ### DL-#2567 · Delete the Legacy .agent/ Skill and Workflow Copies; Agy and Codex Read .agents/ (Repository_Management#2567)
 
 - **State:** shipped
